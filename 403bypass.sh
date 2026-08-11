@@ -21,6 +21,13 @@ timeout=10  # Default timeout in seconds
 show_timeouts=true  # Show timeout messages by default
 waf_bypass=false  # WAF bypass mode
 follow_redirects=false  # Follow redirects
+method_bypass_mode=false  # Alternate HTTP methods mode
+method_override_mode=false  # _method / X-HTTP-Method-Override mode
+method_explicit=false  # Was -m/--method passed by the user?
+custom_methods=""  # Comma-separated custom method list for -mb
+override_base_method="POST"  # Base method used to smuggle the override
+alt_methods=(GET HEAD POST PUT PATCH DELETE OPTIONS TRACE)
+override_header_names=("X-HTTP-Method-Override" "X-HTTP-Method" "X-Method-Override")
 
 
 
@@ -54,8 +61,16 @@ help_usage() {
     echo "  -t, --timeout    Request timeout in seconds (default: 10)"
     echo "  -st, --skip-timeout Skip displaying timeout errors (cleaner output)"
     echo "  -r, --redirects  Follow redirects (curl -L); shows final status code"
-    echo "  -a, --all        Run both URL encode and header bypass tests"
+    echo "  -a, --all        Run URL encode, header, method-bypass and method-override tests"
     echo "  -wb, --waf-bypass Enable WAF bypass techniques (localhost, obfuscation, etc.)"
+    echo "  -mb, --method-bypass Try alternate HTTP methods (GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS,TRACE)"
+    echo "                   against the target. Override the list with --methods"
+    echo "  --methods        Comma-separated custom method list to use with -mb"
+    echo "                   (e.g. --methods GET,HEAD,PUT)"
+    echo "  -mo, --method-override Try _method / X-HTTP-Method-Override style bypasses."
+    echo "                   Sends a base request (default POST, see --override-base)"
+    echo "                   pretending, via header or param, to be -m/--method (default PUT)"
+    echo "  --override-base  Base method to smuggle the override in (default: POST)"
     echo "  -h, --help       Display help and exit"
 }
 
@@ -75,7 +90,7 @@ while [[ $# -gt 0 ]]; do
                 shift 2;
             } || { echo "[!] Url is missing"; exit 1; } ;;
         -m|--method)
-            [[ -n $2 && $2 != -* ]] && { method=$2; shift 2; } || { echo "[!] Method missing"; exit 1; } ;;
+            [[ -n $2 && $2 != -* ]] && { method=$2; method_explicit=true; shift 2; } || { echo "[!] Method missing"; exit 1; } ;;
         -d|--data)
             [[ -n $2 && $2 != -* ]] && { post_data=$2; shift 2; } || { echo "[!] Data missing"; exit 1; } ;;
         -H|--header)
@@ -105,8 +120,20 @@ while [[ $# -gt 0 ]]; do
         -wb|--waf-bypass)
             waf_bypass=true
             shift ;;
+        -mb|--method-bypass)
+            method_bypass_mode=true
+            shift ;;
+        --methods)
+            [[ -n $2 && $2 != -* ]] && { custom_methods=$2; shift 2; } || { echo "[!] Methods list missing"; exit 1; } ;;
+        -mo|--method-override)
+            method_override_mode=true
+            shift ;;
+        --override-base)
+            [[ -n $2 && $2 != -* ]] && { override_base_method=$2; shift 2; } || { echo "[!] Override base method missing"; exit 1; } ;;
         -a|--all)
             test_mode="all"
+            method_bypass_mode=true
+            method_override_mode=true
             shift ;;
         -h|--help)
             banner; help_usage; exit 0; shift ;;
@@ -116,6 +143,23 @@ done
 
 method=${method:-$default_method}
 [[ ! -f "payloads.txt" ]] && { echo -e "${red}[!] payloads.txt not found${end}"; exit 1; }
+
+# Custom method list for -mb / --methods
+if [[ -n "$custom_methods" ]]; then
+    IFS=',' read -ra alt_methods <<< "$(echo "$custom_methods" | tr '[:lower:]' '[:upper:]')"
+fi
+
+# Method that -mo/--method-override tries to smuggle in.
+# If the user passed -m explicitly, use that; otherwise default to PUT
+# (since GET is meaningless as an override target).
+if [[ "$method_override_mode" == "true" ]]; then
+    if [[ "$method_explicit" == "true" ]]; then
+        override_target_method="$method"
+    else
+        override_target_method="PUT"
+    fi
+    override_base_method=$(echo "$override_base_method" | tr '[:lower:]' '[:upper:]')
+fi
 
 if [[ -n "$pat" ]]; then
     header_bypasses=(
@@ -523,6 +567,290 @@ run_header_check() {
     fi
 }
 
+run_method_check() {
+    local m="$1"
+    local redirect_flag=""
+    local temp_body=""
+
+    [[ "$follow_redirects" == "true" ]] && redirect_flag="-L"
+
+    if [[ -n "$filter_regex" ]]; then
+        temp_body=$(mktemp)
+    fi
+
+    if [[ -n "$post_data" ]]; then
+        if [[ -n "$filter_regex" ]]; then
+            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+                -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${target}" -X "$m" -d "$post_data" -H "User-Agent: Mozilla/5.0")
+        else
+            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+                -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${target}" -X "$m" -d "$post_data" -H "User-Agent: Mozilla/5.0")
+        fi
+    else
+        if [[ -n "$filter_regex" ]]; then
+            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+                -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${target}" -X "$m" -H "User-Agent: Mozilla/5.0")
+        else
+            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+                -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${target}" -X "$m" -H "User-Agent: Mozilla/5.0")
+        fi
+    fi
+
+    local st=$(echo "$res" | cut -d'|' -f1)
+    local len=$(echo "$res" | cut -d'|' -f2)
+    local redir_url=$(echo "$res" | cut -d'|' -f3)
+
+    if [[ -z "$st" || "$st" == "000" ]]; then
+        [[ -n "$temp_body" ]] && rm -f "$temp_body"
+        if [[ "$show_timeouts" == "true" ]]; then
+            echo -e "Method [ ${yellow}${m}${end} ]: ${red}TIMEOUT (${timeout}s)${end}"
+        fi
+        return
+    fi
+
+    if [[ -n "$filter_regex" && -f "$temp_body" ]]; then
+        if grep -qiE "$filter_regex" "$temp_body"; then
+            rm -f "$temp_body"
+            return
+        fi
+        rm -f "$temp_body"
+    fi
+
+    if should_filter_size "$len"; then
+        return
+    fi
+
+    if [[ "$st" =~ ^2 ]]; then
+        color="${green}"
+    elif [[ "$st" =~ ^3 ]]; then
+        color="${yellow}"
+    elif [[ "$st" =~ 405 || "$st" =~ 401 || "$st" =~ 429 ]]; then
+        color="${blue}"
+    elif [[ "$st" =~ ^4[0-9]{2}$ ]]; then
+        color="${red}"
+    else
+        color="${cyan}"
+    fi
+
+    local redir_info=""
+    if [[ "$follow_redirects" == "true" && -n "$redir_url" ]]; then
+        redir_info=" → ${cyan}${redir_url}${end}"
+    fi
+
+    echo -e "Method [ ${yellow}${m}${end} ]: ${color}Status: $st, Length: $len${end}${redir_info}"
+
+    if [[ "$st" =~ ^2 ]]; then
+        local line=$(printf '%.0s─' $(seq 1 $((termwidth - 2))))
+        echo -e "╭${line}╮"
+        echo -e " Method [ ${yellow}${m}${end} ]:"
+        [[ "$follow_redirects" == "true" ]] && echo -e " REDIRECTS: ${cyan}enabled (-L)${end}"
+        echo -e " URL: '${cyan}${target}${end}'"
+        if [[ -n "$post_data" ]]; then
+            echo -e " DATA: '${cyan}${post_data}${end}'"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $m '${target}' ${headers[*]} -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
+        else
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $m '${target}' ${headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
+        fi
+        echo -e "╰${line}╯"
+    fi
+}
+
+method_bypass() {
+    echo -e "${blue}+----------------------------+${end}"
+    echo -e "${cyan}|[+] Method Bypass (Parallel)|${end}"
+    echo -e "${blue}+----------------------------+${end}"
+    echo -e "${yellow}[i] Methods: ${alt_methods[*]}${end}"
+
+    if [[ ${#filter_sizes[@]} -gt 0 ]]; then
+        echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
+    fi
+    if [[ -n "$filter_regex" ]]; then
+        echo -e "${yellow}[i] Filtering regex: ${filter_regex}${end}"
+    fi
+    echo -e "${yellow}[i] Request timeout: ${timeout}s${end}"
+    [[ "$follow_redirects" == "true" ]] && echo -e "${yellow}[i] Following redirects: enabled${end}"
+
+    for m in "${alt_methods[@]}"; do
+        [[ -z "$m" ]] && continue
+
+        run_method_check "$m" &
+
+        if [[ $(jobs -r | wc -l) -ge $max_jobs ]]; then
+            wait -n
+        fi
+    done
+
+    wait
+}
+
+run_override_check() {
+    local kind="$1"   # header | param | query
+    local name="$2"   # header name, or "_method" for param/query
+    local req_method="$override_base_method"
+    local req_url="$target"
+    local req_data="$post_data"
+    local override_headers=("${headers[@]}")
+    local label=""
+    local redirect_flag=""
+    local temp_body=""
+
+    case "$kind" in
+        header)
+            override_headers+=("-H" "${name}: ${override_target_method}")
+            label="Header [ ${name}: ${override_target_method} ] via ${req_method}"
+            ;;
+        param)
+            if [[ -n "$req_data" ]]; then
+                req_data="${req_data}&_method=${override_target_method}"
+            else
+                req_data="_method=${override_target_method}"
+            fi
+            label="Body param [ _method=${override_target_method} ] via ${req_method}"
+            ;;
+        query)
+            if [[ "$req_url" == *\?* ]]; then
+                req_url="${req_url}&_method=${override_target_method}"
+            else
+                req_url="${req_url}?_method=${override_target_method}"
+            fi
+            label="Query param [ _method=${override_target_method} ] via ${req_method}"
+            ;;
+    esac
+
+    [[ "$follow_redirects" == "true" ]] && redirect_flag="-L"
+
+    if [[ -n "$filter_regex" ]]; then
+        temp_body=$(mktemp)
+    fi
+
+    if [[ -n "$req_data" ]]; then
+        if [[ -n "$filter_regex" ]]; then
+            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+                -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${req_url}" -X "$req_method" -d "$req_data" -H "User-Agent: Mozilla/5.0")
+        else
+            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+                -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${req_url}" -X "$req_method" -d "$req_data" -H "User-Agent: Mozilla/5.0")
+        fi
+    else
+        if [[ -n "$filter_regex" ]]; then
+            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+                -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${req_url}" -X "$req_method" -H "User-Agent: Mozilla/5.0")
+        else
+            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+                -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
+                --max-time "$timeout" --connect-timeout "$timeout" \
+                "${req_url}" -X "$req_method" -H "User-Agent: Mozilla/5.0")
+        fi
+    fi
+
+    local st=$(echo "$res" | cut -d'|' -f1)
+    local len=$(echo "$res" | cut -d'|' -f2)
+    local redir_url=$(echo "$res" | cut -d'|' -f3)
+
+    if [[ -z "$st" || "$st" == "000" ]]; then
+        [[ -n "$temp_body" ]] && rm -f "$temp_body"
+        if [[ "$show_timeouts" == "true" ]]; then
+            echo -e "${label}: ${red}TIMEOUT (${timeout}s)${end}"
+        fi
+        return
+    fi
+
+    if [[ -n "$filter_regex" && -f "$temp_body" ]]; then
+        if grep -qiE "$filter_regex" "$temp_body"; then
+            rm -f "$temp_body"
+            return
+        fi
+        rm -f "$temp_body"
+    fi
+
+    if should_filter_size "$len"; then
+        return
+    fi
+
+    if [[ "$st" =~ ^2 ]]; then
+        color="${green}"
+    elif [[ "$st" =~ ^3 ]]; then
+        color="${yellow}"
+    elif [[ "$st" =~ 405 || "$st" =~ 401 || "$st" =~ 429 ]]; then
+        color="${blue}"
+    elif [[ "$st" =~ ^4[0-9]{2}$ ]]; then
+        color="${red}"
+    else
+        color="${cyan}"
+    fi
+
+    local redir_info=""
+    if [[ "$follow_redirects" == "true" && -n "$redir_url" ]]; then
+        redir_info=" → ${cyan}${redir_url}${end}"
+    fi
+
+    echo -e "${yellow}${label}${end}: ${color}Status: $st, Length: $len${end}${redir_info}"
+
+    if [[ "$st" =~ ^2 ]]; then
+        local line=$(printf '%.0s─' $(seq 1 $((termwidth - 2))))
+        echo -e "╭${line}╮"
+        echo -e " ${yellow}${label}${end}"
+        [[ "$follow_redirects" == "true" ]] && echo -e " REDIRECTS: ${cyan}enabled (-L)${end}"
+        echo -e " URL: '${cyan}${req_url}${end}'"
+        if [[ -n "$req_data" ]]; then
+            echo -e " DATA: '${cyan}${req_data}${end}'"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $req_method '${req_url}' ${override_headers[*]} -d '${req_data}' -H 'User-Agent: Mozilla/5.0'${end}"
+        else
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $req_method '${req_url}' ${override_headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
+        fi
+        echo -e "╰${line}╯"
+    fi
+}
+
+method_override_bypass() {
+    echo -e "${blue}+-------------------------------------+${end}"
+    echo -e "${cyan}|[+] Method Override Bypass (Parallel)|${end}"
+    echo -e "${blue}+-------------------------------------+${end}"
+    echo -e "${yellow}[i] Base method: ${override_base_method}  ->  Target method: ${override_target_method}${end}"
+
+    if [[ ${#filter_sizes[@]} -gt 0 ]]; then
+        echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
+    fi
+    if [[ -n "$filter_regex" ]]; then
+        echo -e "${yellow}[i] Filtering regex: ${filter_regex}${end}"
+    fi
+    echo -e "${yellow}[i] Request timeout: ${timeout}s${end}"
+    [[ "$follow_redirects" == "true" ]] && echo -e "${yellow}[i] Following redirects: enabled${end}"
+
+    for h in "${override_header_names[@]}"; do
+        run_override_check "header" "$h" &
+        if [[ $(jobs -r | wc -l) -ge $max_jobs ]]; then
+            wait -n
+        fi
+    done
+
+    run_override_check "param" "_method" &
+    if [[ $(jobs -r | wc -l) -ge $max_jobs ]]; then
+        wait -n
+    fi
+
+    run_override_check "query" "_method" &
+    if [[ $(jobs -r | wc -l) -ge $max_jobs ]]; then
+        wait -n
+    fi
+
+    wait
+}
+
 encode_bypass() {
     echo -e "${blue}+--------------------------------+${end}"
     echo -e "${cyan}|[+] URL Encode Bypass (Parallel)|${end}"
@@ -623,6 +951,16 @@ main() {
             echo ""
             waf_bypass
         fi
+    fi
+
+    if [[ "$method_bypass_mode" == "true" ]]; then
+        echo ""
+        method_bypass
+    fi
+
+    if [[ "$method_override_mode" == "true" ]]; then
+        echo ""
+        method_override_bypass
     fi
 }
 
