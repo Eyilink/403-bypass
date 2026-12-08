@@ -28,6 +28,8 @@ custom_methods=""  # Comma-separated custom method list for -mb
 override_base_method="POST"  # Base method used to smuggle the override
 alt_methods=(GET HEAD POST PUT PATCH DELETE OPTIONS TRACE)
 override_header_names=("X-HTTP-Method-Override" "X-HTTP-Method" "X-Method-Override")
+proxy=""  # Proxy URL (e.g., http://127.0.0.1:8080)
+proxy_flag=""
 
 
 
@@ -54,6 +56,7 @@ help_usage() {
     echo "  -m, --method     Specify Method <POST, PUT, PATCH> (Default, GET)"
     echo "  -d, --data       POST data to send with request (e.g., 'param1=value1&param2=value2')"
     echo "  -H, --header     Add custom header (repeatable)"
+    echo "  -p, --proxy      Use HTTP/HTTPS/SOCKS proxy (e.g., http://127.0.0.1:8080)"
     echo "  -fs, --filter-size Filter out responses with specific size"
     echo "                   Use multiple times: -fs 1234 -fs 5678"
     echo "                   OR comma-separated: -fs 1234,5678,9999"
@@ -98,6 +101,8 @@ while [[ $# -gt 0 ]]; do
                 headers+=("-H" "$2")
                 shift 2
             } || { echo "[!] Header missing"; exit 1; } ;;
+        -p|--proxy)
+            [[ -n $2 && $2 != -* ]] && { proxy=$2; shift 2; } || { echo "[!] Proxy missing"; exit 1; } ;;
         -fs|--filter-size)
             [[ -n $2 && $2 != -* ]] && {
                 # Support comma-separated values
@@ -143,6 +148,9 @@ done
 
 method=${method:-$default_method}
 [[ ! -f "payloads.txt" ]] && { echo -e "${red}[!] payloads.txt not found${end}"; exit 1; }
+
+# Build proxy flag for curl
+[[ -n "$proxy" ]] && proxy_flag="--proxy $proxy"
 
 # Custom method list for -mb / --methods
 if [[ -n "$custom_methods" ]]; then
@@ -365,24 +373,24 @@ run_check() {
     # Build curl command with conditional data flag
     if [[ -n "$post_data" ]]; then
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag $path_is_is_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag $path_is_is_flag "${headers[@]}" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}${current_p}" -X "$method" -d "$post_data" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag $path_is_is_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag $path_is_is_flag "${headers[@]}" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}${current_p}" -X "$method" -d "$post_data" -H "User-Agent: Mozilla/5.0")
         fi
     else
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag $path_is_is_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag $path_is_is_flag "${headers[@]}" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}${current_p}" -X "$method" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag $path_is_is_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag $path_is_is_flag "${headers[@]}" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}${current_p}" -X "$method" -H "User-Agent: Mozilla/5.0")
@@ -444,9 +452,9 @@ run_check() {
         [[ "$follow_redirects" == "true" ]] && echo -e " REDIRECTS: ${cyan}enabled (-L)${end}"
         if [[ -n "$post_data" ]]; then
             echo -e " DATA: '${cyan}${post_data}${end}'"
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $path_is_is_flag -X $method '${target}${current_p}' ${headers[*]} -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag $path_is_is_flag -X $method '${target}${current_p}' ${headers[*]} -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
         else
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $path_is_is_flag -X $method '${target}${current_p}' ${headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag $path_is_is_flag -X $method '${target}${current_p}' ${headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
         fi
         echo -e "╰${line}╯"
     fi
@@ -477,24 +485,24 @@ run_header_check() {
     # Build curl command with conditional data flag
     if [[ -n "$post_data" ]]; then
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" -H "$current_header" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" -H "$current_header" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "$test_url" -X "$method" -d "$post_data" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" -H "$current_header" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" -H "$current_header" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "$test_url" -X "$method" -d "$post_data" -H "User-Agent: Mozilla/5.0")
         fi
     else
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" -H "$current_header" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" -H "$current_header" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "$test_url" -X "$method" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" -H "$current_header" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" -H "$current_header" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "$test_url" -X "$method" -H "User-Agent: Mozilla/5.0")
@@ -559,9 +567,9 @@ run_header_check() {
         fi
         if [[ -n "$post_data" ]]; then
             echo -e " DATA: '${cyan}${post_data}${end}'"
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $method '${test_url}' ${headers[*]} -H '$current_header' -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag -X $method '${test_url}' ${headers[*]} -H '$current_header' -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
         else
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $method '${test_url}' ${headers[*]} -H '$current_header' -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag -X $method '${test_url}' ${headers[*]} -H '$current_header' -H 'User-Agent: Mozilla/5.0'${end}"
         fi
         echo -e "╰${line}╯"
     fi
@@ -580,24 +588,24 @@ run_method_check() {
 
     if [[ -n "$post_data" ]]; then
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}" -X "$m" -d "$post_data" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}" -X "$m" -d "$post_data" -H "User-Agent: Mozilla/5.0")
         fi
     else
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}" -X "$m" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag "${headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${headers[@]}" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${target}" -X "$m" -H "User-Agent: Mozilla/5.0")
@@ -655,9 +663,9 @@ run_method_check() {
         echo -e " URL: '${cyan}${target}${end}'"
         if [[ -n "$post_data" ]]; then
             echo -e " DATA: '${cyan}${post_data}${end}'"
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $m '${target}' ${headers[*]} -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag -X $m '${target}' ${headers[*]} -d '${post_data}' -H 'User-Agent: Mozilla/5.0'${end}"
         else
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $m '${target}' ${headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag -X $m '${target}' ${headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
         fi
         echo -e "╰${line}╯"
     fi
@@ -668,6 +676,7 @@ method_bypass() {
     echo -e "${cyan}|[+] Method Bypass (Parallel)|${end}"
     echo -e "${blue}+----------------------------+${end}"
     echo -e "${yellow}[i] Methods: ${alt_methods[*]}${end}"
+    [[ -n "$proxy" ]] && echo -e "${yellow}[i] Proxy: ${proxy}${end}"
 
     if [[ ${#filter_sizes[@]} -gt 0 ]]; then
         echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
@@ -733,24 +742,24 @@ run_override_check() {
 
     if [[ -n "$req_data" ]]; then
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${override_headers[@]}" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${req_url}" -X "$req_method" -d "$req_data" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${override_headers[@]}" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${req_url}" -X "$req_method" -d "$req_data" -H "User-Agent: Mozilla/5.0")
         fi
     else
         if [[ -n "$filter_regex" ]]; then
-            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${override_headers[@]}" \
                 -o "$temp_body" -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${req_url}" -X "$req_method" -H "User-Agent: Mozilla/5.0")
         else
-            local res=$(curl -k -s $redirect_flag "${override_headers[@]}" \
+            local res=$(curl -k -s $redirect_flag $proxy_flag "${override_headers[@]}" \
                 -o /dev/null -w "%{http_code}|%{size_download}|%{redirect_url}" \
                 --max-time "$timeout" --connect-timeout "$timeout" \
                 "${req_url}" -X "$req_method" -H "User-Agent: Mozilla/5.0")
@@ -808,9 +817,9 @@ run_override_check() {
         echo -e " URL: '${cyan}${req_url}${end}'"
         if [[ -n "$req_data" ]]; then
             echo -e " DATA: '${cyan}${req_data}${end}'"
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $req_method '${req_url}' ${override_headers[*]} -d '${req_data}' -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag -X $req_method '${req_url}' ${override_headers[*]} -d '${req_data}' -H 'User-Agent: Mozilla/5.0'${end}"
         else
-            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag -X $req_method '${req_url}' ${override_headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
+            echo -e " COMMAND: ${cyan}curl -k -s $redirect_flag $proxy_flag -X $req_method '${req_url}' ${override_headers[*]} -H 'User-Agent: Mozilla/5.0'${end}"
         fi
         echo -e "╰${line}╯"
     fi
@@ -821,6 +830,7 @@ method_override_bypass() {
     echo -e "${cyan}|[+] Method Override Bypass (Parallel)|${end}"
     echo -e "${blue}+-------------------------------------+${end}"
     echo -e "${yellow}[i] Base method: ${override_base_method}  ->  Target method: ${override_target_method}${end}"
+    [[ -n "$proxy" ]] && echo -e "${yellow}[i] Proxy: ${proxy}${end}"
 
     if [[ ${#filter_sizes[@]} -gt 0 ]]; then
         echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
@@ -855,6 +865,7 @@ encode_bypass() {
     echo -e "${blue}+--------------------------------+${end}"
     echo -e "${cyan}|[+] URL Encode Bypass (Parallel)|${end}"
     echo -e "${blue}+--------------------------------+${end}"
+    [[ -n "$proxy" ]] && echo -e "${yellow}[i] Proxy: ${proxy}${end}"
 
     if [[ ${#filter_sizes[@]} -gt 0 ]]; then
         echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
@@ -884,6 +895,7 @@ header_bypass() {
     echo -e "${blue}+----------------------------+${end}"
     echo -e "${cyan}|[+] Header Bypass (Parallel)|${end}"
     echo -e "${blue}+----------------------------+${end}"
+    [[ -n "$proxy" ]] && echo -e "${yellow}[i] Proxy: ${proxy}${end}"
 
     if [[ ${#filter_sizes[@]} -gt 0 ]]; then
         echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
@@ -911,6 +923,7 @@ waf_bypass() {
     echo -e "${blue}+---------------------------+${end}"
     echo -e "${cyan}|[+] WAF Bypass (Parallel)  |${end}"
     echo -e "${blue}+---------------------------+${end}"
+    [[ -n "$proxy" ]] && echo -e "${yellow}[i] Proxy: ${proxy}${end}"
 
     if [[ ${#filter_sizes[@]} -gt 0 ]]; then
         echo -e "${yellow}[i] Filtering sizes: ${filter_sizes[*]}${end}"
